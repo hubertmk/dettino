@@ -87,9 +87,13 @@ fn marker_at(toks: &[Tok], i: usize, open: Option<(Family, usize)>) -> Option<(F
     let w = t.word.as_str();
     let next = toks.get(i + 1).map(|n| n.word.as_str());
     let next_value = open.map(|(_, n)| n + 1).unwrap_or(1);
-    // Two-word bullets are explicit commands and count anywhere.
+    // Two-word bullets are explicit commands and count anywhere. ASR sometimes joins
+    // them ("Bulletpoint apples").
     if matches!((w, next), ("bullet", Some("point")) | ("new" | "next", Some("bullet"))) {
         return Some((Family::Bullet, 0, 2));
+    }
+    if matches!(w, "bulletpoint" | "bullet-point") {
+        return Some((Family::Bullet, 0, 1));
     }
     if t.clause_start {
         if w == "bullet" || (matches!(w, "new" | "next") && next == Some("point")) {
@@ -282,6 +286,13 @@ mod tests {
             format("shopping. bullet apples, next bullet pears, next point milk").as_deref(),
             Some("Shopping.\n- Apples\n- Pears\n- Milk")
         );
+    }
+
+    #[test]
+    fn bullet_point_written_as_one_word() {
+        // Parakeet writes "Bulletpoint apples, bullet point pears." (seen on 2026-11-29).
+        assert_eq!(format("Bulletpoint apples, bullet point pears.").as_deref(), Some("- Apples\n- Pears"));
+        assert_eq!(format("bullet-point apples bullet-point pears").as_deref(), Some("- Apples\n- Pears"));
     }
 
     #[test]
