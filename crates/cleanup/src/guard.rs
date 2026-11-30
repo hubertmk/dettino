@@ -1,6 +1,8 @@
 //! Guardrails against over-editing and hallucination. Any rejection means the
 //! raw transcript (plus local rules) is pasted instead, and the pill says so.
 
+use crate::lists;
+use crate::rules;
 use crate::words::{content_words, identifiers, is_filler, lower_tokens, replace_word_ci};
 use app_core::CleanupLevel;
 use std::collections::HashSet;
@@ -14,6 +16,8 @@ pub enum Rejection {
     DroppedTerm(String),
     /// The model replied to the transcript (a preface, a quoted or formatted answer).
     Reply,
+    /// The transcript was sent as list lines and the reply lost the lines or markers.
+    FlattenedList,
 }
 
 impl Rejection {
@@ -28,6 +32,7 @@ impl Rejection {
             }
             Self::DroppedTerm(t) => format!("The cleanup changed \"{t}\", a dictionary term or code name."),
             Self::Reply => "The cleanup answered instead of cleaning.".into(),
+            Self::FlattenedList => "The cleanup flattened your list.".into(),
         }
     }
 }
@@ -63,6 +68,19 @@ pub fn check_cleanup(raw: &str, cleaned: &str, level: CleanupLevel, dictionary: 
     if looks_like_a_reply(cleaned_t, raw) {
         return Err(Rejection::Reply);
     }
+    // The structure was decided from the speech before the model saw it; a reply that
+    // dropped it is not a cleanup. Markers kept on one line can still be rebuilt.
+    if lists::is_list(raw) {
+        // Acceptable: the reply is still a list with every marker, or kept its lines so
+        // dropped markers can be put back (`lists::restore_markers`), or kept the spoken
+        // markers in flat text so the post-pass can rebuild it. Anything else merged items.
+        let kept_markers = lists::marked_lines(cleaned_t) >= lists::marked_lines(raw);
+        let kept_lines = lists::is_list(cleaned_t) && cleaned_t.lines().count() == raw.lines().count();
+        let rebuildable = lists::format(cleaned_t).is_some();
+        if !(kept_markers || kept_lines || rebuildable) {
+            return Err(Rejection::FlattenedList);
+        }
+    }
     // Dictionary terms and identifiers present in the input must survive (whole words:
     // "Cal" inside "basically" is not the term).
     for term in dictionary {
@@ -79,6 +97,14 @@ pub fn check_cleanup(raw: &str, cleaned: &str, level: CleanupLevel, dictionary: 
         CleanupLevel::Medium => (0.35, 1.6, 0.55),
         _ => (0.45, 1.35, 0.7),
     };
+    // List markers ("bullet point", "first", "1.") are structure, not words: when either
+    // side is a list, both are measured in list shape. Spoken punctuation goes first, so
+    // a "comma" counts as the clause end it is.
+    let (raw_list, cleaned_list) = (lists::is_list(raw), lists::is_list(cleaned_t));
+    let raw_m = if cleaned_list && !raw_list { lists::format(&rules::spoken_punctuation(raw)) } else { None };
+    let cleaned_m = if raw_list && !cleaned_list { lists::format(cleaned_t) } else { None };
+    let raw = raw_m.as_deref().unwrap_or(raw);
+    let cleaned_t = cleaned_m.as_deref().unwrap_or(cleaned_t);
     let n_in = spoken_word_count(raw);
     let n_out = spoken_word_count(cleaned_t);
     if n_in >= 5 {
@@ -225,6 +251,58 @@ mod tests {
         assert_eq!(check_cleanup("send the report by friday", "**Send** the report by Friday.", Light, &[]), Err(Rejection::Reply));
         // a transcript that itself starts with "sure" is fine
         assert!(check_cleanup("sure we can do that tomorrow", "Sure, we can do that tomorrow.", Light, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_list_reply_passes_the_guard() {
+        let raw = "first check the logs second restart the service third tell the team";
+        assert!(check_cleanup(raw, "1. Check the logs\n2. Restart the service\n3. Tell the team", Light, &[]).is_ok());
+        let raw = "bullet point apples bullet point pears bullet point milk";
+        assert!(check_cleanup(raw, "- Apples\n- Pears\n- Milk", Light, &[]).is_ok());
+        // identifiers and dictionary terms inside items still have to survive
+        let raw = "first rename user_count second ask Lindqvist";
+        assert!(check_cleanup(raw, "1. Rename user_count\n2. Ask Lindqvist", Light, &["Lindqvist".into()]).is_ok());
+        assert_eq!(
+            check_cleanup(raw, "1. Rename user count\n2. Ask Lindqvist", Light, &["Lindqvist".into()]),
+            Err(Rejection::DroppedTerm("user_count".into()))
+        );
+    }
+
+    #[test]
+    fn a_flattened_list_is_rejected() {
+        // The pipeline sends the model an already structured transcript; a reply that
+        // lost the lines or the markers is not accepted.
+        let raw = "1. Check the logs\n2. Restart the service";
+        assert_eq!(check_cleanup(raw, "Check the logs, restart the service.", Light, &[]), Err(Rejection::FlattenedList));
+        assert_eq!(check_cleanup(raw, "Check the logs\nRestart the service", Light, &[]), Err(Rejection::FlattenedList));
+        assert!(check_cleanup(raw, "1. Check the logs\n2. Restart the service.", Light, &[]).is_ok());
+        // Markers kept but lines joined: the post-pass can rebuild it, so it passes.
+        assert!(check_cleanup(raw, "First, check the logs. Second, restart the service.", Light, &[]).is_ok());
+        // Some markers dropped but the lines kept: repairable line by line, passes.
+        let source = "- Apples\n- Pears\n1. Check the logs\n2. Restart the service";
+        assert!(check_cleanup(source, "Apples.\nPears.\n1. Check the logs.\n2. Restart the service.", Light, &[]).is_ok());
+        // Two items merged into one line: fewer markers and fewer lines, not repairable.
+        assert_eq!(
+            check_cleanup(source, "Apples, pears.\n1. Check the logs.\n2. Restart the service.", Light, &[]),
+            Err(Rejection::FlattenedList)
+        );
+    }
+
+    #[test]
+    fn bare_bullets_with_spoken_commas_pass_the_guard() {
+        // "bullet" and "next point" count only after a clause end, which here is the spoken "comma".
+        let raw = "bullet apples comma bullet pears comma bullet milk";
+        assert!(check_cleanup(raw, "- Apples\n- Pears\n- Milk", Light, &[]).is_ok());
+        let raw = "next point apples comma next point pears comma next point milk";
+        assert!(check_cleanup(raw, "- Apples\n- Pears\n- Milk", Light, &[]).is_ok());
+    }
+
+    #[test]
+    fn bold_inside_a_list_is_still_a_reply() {
+        assert_eq!(
+            check_cleanup("first apples second pears third milk", "- **Apples**\n- Pears\n- Milk", Light, &[]),
+            Err(Rejection::Reply)
+        );
     }
 
     #[test]

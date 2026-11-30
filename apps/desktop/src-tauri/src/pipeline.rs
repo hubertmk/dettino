@@ -282,13 +282,40 @@ struct CleanupResult {
 
 fn rule_opts(s: &Settings, app_name: &str, before: Option<&str>, remove_fillers: bool) -> RuleOptions {
     let terminal = app_platform::app_category(app_name, "") == "terminal";
-    let _ = s;
     RuleOptions {
         remove_fillers,
         capitalize: !terminal,
         trailing_period: !terminal,
         continues_sentence: rules::continues_sentence(before),
+        lists: s.format_lists && !terminal,
     }
+}
+
+/// What the model is given to clean: the transcript, with a spoken enumeration already
+/// laid out as list lines so the model only has to fix the words on each line.
+fn cleanup_source(raw: &str, opt: RuleOptions) -> String {
+    if opt.lists {
+        if let Some(list) = app_cleanup::lists::format(&rules::spoken_punctuation(raw)) {
+            return list;
+        }
+    }
+    raw.to_string()
+}
+
+/// The accepted AI text with its list structure made whole: markers the model dropped
+/// come back from `source` (what it was given), and an enumeration it punctuated but
+/// left flat becomes list lines. A reply that already is a list passes unchanged.
+fn finish_cleaned(text: &str, source: &str, opt: RuleOptions) -> String {
+    let t = text.trim();
+    if !opt.lists {
+        return t.to_string();
+    }
+    if app_cleanup::lists::is_list(source) {
+        if let Some(fixed) = app_cleanup::lists::restore_markers(source, t) {
+            return fixed;
+        }
+    }
+    app_cleanup::lists::format(t).unwrap_or_else(|| t.to_string())
 }
 
 async fn cleanup(s: &Settings, raw: &str, level: CleanupLevel, ctx: Option<&ContextSnapshot>, target: Option<&ForegroundInfo>, rule_ctx: bool, timings: &mut Timings) -> CleanupResult {
@@ -326,7 +353,10 @@ async fn cleanup(s: &Settings, raw: &str, level: CleanupLevel, ctx: Option<&Cont
         crate::startup::wait_for_ollama(crate::startup::CLEANUP_WAITS).await;
     }
     let providers: Vec<_> = chain.iter().filter_map(|p| a.llm_provider(p).map(|x| (p.clone(), x))).collect();
-    let dict = app_cleanup::relevant_terms(raw, &s.dictionary, 40);
+    // Structure comes from how the speaker spoke, words from the model: the model gets the
+    // transcript with a spoken enumeration already laid out as list lines.
+    let source = cleanup_source(raw, rule_opts(s, app_name, before, false));
+    let dict = app_cleanup::relevant_terms(&source, &s.dictionary, 40);
     let full_ctx = cleanup_context(s, target, ctx);
     let reqs: Vec<_> = providers
         .iter()
@@ -336,7 +366,7 @@ async fn cleanup(s: &Settings, raw: &str, level: CleanupLevel, ctx: Option<&Cont
             } else {
                 CleanupContext { app_category: full_ctx.app_category.clone(), ..Default::default() }
             };
-            app_cleanup::build_cleanup_request(level, &s.standing_instruction, &c, &dict, raw)
+            app_cleanup::build_cleanup_request(level, &s.standing_instruction, &c, &dict, &source)
         })
         .collect();
     let stats = a.stats.lock().unwrap().clone();
@@ -387,8 +417,12 @@ async fn cleanup(s: &Settings, raw: &str, level: CleanupLevel, ctx: Option<&Cont
                 timings.cleanup_rejected = Some("unreadable reply".into());
                 return fallback("The cleanup reply could not be read.", timings);
             };
-            match app_cleanup::check_cleanup(raw, &parsed.text, level, &dict) {
-                Ok(()) => CleanupResult { text: parsed.text.trim().to_string(), raw_used: false, reason: None },
+            match app_cleanup::check_cleanup(&source, &parsed.text, level, &dict) {
+                Ok(()) => CleanupResult {
+                    text: finish_cleaned(&parsed.text, &source, rule_opts(s, app_name, before, false)),
+                    raw_used: false,
+                    reason: None,
+                },
                 Err(rej) => {
                     timings.cleanup_rejected = Some(format!("{rej:?}"));
                     let r = fallback(&rej.explain(), timings);
@@ -645,7 +679,11 @@ async fn process(mut job: Job) {
         let (t, _) = snippets::expand(&t, &s.snippets, &vars);
         (t, c.raw_used, c.reason)
     };
-    if rules::leading_space(ctx.as_ref().and_then(|c| c.before.as_deref()), &final_text) {
+    let before = ctx.as_ref().and_then(|c| c.before.as_deref());
+    if rules::starts_own_line(before, &final_text) {
+        // A list after text on the same line begins below it.
+        final_text.insert(0, '\n');
+    } else if rules::leading_space(before, &final_text) {
         final_text.insert(0, ' ');
     }
     rec.final_text = Some(final_text.clone());
@@ -659,8 +697,9 @@ async fn process(mut job: Job) {
         return;
     }
 
-    // Undo restores what was heard, with the same local rules a cleanup-off paste gets.
-    let undo_text = rules::apply(&raw, RuleOptions { remove_fillers: false, ..Default::default() });
+    // Undo restores what was heard, with the same local rules a cleanup-off paste gets,
+    // but never as a list: the words as spoken.
+    let undo_text = rules::apply(&raw, RuleOptions { remove_fillers: false, lists: false, ..Default::default() });
     insert(job.target, ctx, rec, final_text, undo_text, raw_used, reason, timings, job.key_up).await;
 }
 
@@ -1163,5 +1202,38 @@ mod tests {
         assert!(matches!(chain_of(["", " "], true).await, Err(ProviderError::BadResponse(m)) if m == EMPTY_TRANSCRIPT));
         // Little speech: an empty answer is believed, as before.
         assert_eq!(chain_of(["", "unused"], false).await.unwrap(), (0, String::new()));
+    }
+
+    #[test]
+    fn list_formatting_follows_the_setting_and_skips_terminals() {
+        let mut s = Settings::default();
+        assert!(rule_opts(&s, "slack.exe", None, false).lists);
+        assert!(!rule_opts(&s, "WindowsTerminal.exe", None, false).lists);
+        assert!(!rule_opts(&s, "com.apple.terminal", None, false).lists);
+        s.format_lists = false;
+        assert!(!rule_opts(&s, "slack.exe", None, false).lists);
+    }
+
+    #[test]
+    fn the_model_gets_the_structured_transcript() {
+        let o = rule_opts(&Settings::default(), "slack.exe", None, false);
+        assert_eq!(cleanup_source("bullet point apples, bullet point pears", o), "- Apples\n- Pears");
+        assert_eq!(cleanup_source("first check the logs comma then restart the service", o), "1. Check the logs\n2. Restart the service");
+        assert_eq!(cleanup_source("the first time I saw it I had second thoughts", o), "the first time I saw it I had second thoughts");
+        let off = RuleOptions { lists: false, ..o };
+        assert_eq!(cleanup_source("bullet point apples, bullet point pears", off), "bullet point apples, bullet point pears");
+    }
+
+    #[test]
+    fn accepted_ai_text_still_gets_list_structure() {
+        let o = rule_opts(&Settings::default(), "slack.exe", None, false);
+        // Spoken without pauses: the source had no list, the model added the pauses.
+        let flat = "first check the logs second restart the service";
+        assert_eq!(finish_cleaned("First, check the logs. Second, restart the service.", flat, o), "1. Check the logs\n2. Restart the service");
+        let list = "1. Check the logs\n2. Restart the service";
+        assert_eq!(finish_cleaned("1. Check the logs.\n2. Restart the service.", list, o), "1. Check the logs.\n2. Restart the service.");
+        assert_eq!(finish_cleaned("Let's meet at three.", "lets meet at two actually three", o), "Let's meet at three.");
+        // The model dropped the dashes: they come back from the source.
+        assert_eq!(finish_cleaned("Apples.\nPears.", "- Apples\n- Pears", o), "- Apples.\n- Pears.");
     }
 }
