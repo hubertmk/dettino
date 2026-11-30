@@ -24,7 +24,7 @@ Rules for every level:
 - Keep the speaker's words. Change only what the level allows.
 - Keep every term listed in <dictionary> spelled exactly as listed, and keep code identifiers (snake_case, camelCase, file paths, flags like --foo) exactly.
 - Turn spoken formatting commands into formatting: \"comma\", \"period\", \"question mark\", \"new line\", \"new paragraph\".
-- Lists: when the speaker enumerates items with sequence words (first/second/third, one/two/three, number one, bullet point, next point), write each item on its own line: numbered items as \"1. \", \"2. \", bullets as \"- \". Drop the spoken marker and keep the speaker's words. A sentence spoken before the first item stays as its own line. Do not make a list when the sequence word is part of ordinary prose.
+- Lists: when the speaker enumerates items with sequence words (first/second/third, one/two/three, number one, bullet point, next point), write each item on its own line: numbered items as \"1. \", \"2. \", bullets as \"- \". Drop the spoken marker and keep the speaker's words. A sentence spoken before the first item stays as its own line. Do not make a list when the sequence word is part of ordinary prose. If the transcript already has list lines (\"1. \", \"- \"), keep one item per line and keep each line's marker exactly as given.
 - Plain text only: no quotes around the result, no markdown except the list markers above, no preface or explanation.
 - If <before> ends mid-sentence, continue it: no leading capital letter unless the word needs one.
 
@@ -230,6 +230,7 @@ mod tests {
     fn the_system_prompt_allows_lists() {
         assert!(CLEANUP_SYSTEM.contains("Lists:"));
         assert!(CLEANUP_SYSTEM.contains("no markdown except the list markers above"));
+        assert!(CLEANUP_SYSTEM.contains("already has list lines"));
         assert!(!CLEANUP_SYSTEM.contains("no markdown, no preface"));
     }
 

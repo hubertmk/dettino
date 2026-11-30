@@ -113,8 +113,19 @@ fn marker_at(toks: &[Tok], i: usize, open: Option<(Family, usize)>) -> Option<(F
             };
             return Some((Family::Ordinal, v, len));
         }
-        if CLOSERS.contains(&w) && matches!(open, Some((Family::Ordinal, n)) if n >= 1) {
-            return Some((Family::Ordinal, next_value, 1));
+        if matches!(open, Some((Family::Ordinal, n)) if n >= 1) {
+            if CLOSERS.contains(&w) {
+                return Some((Family::Ordinal, next_value, 1));
+            }
+            // "first …, then …, then …": a joiner becomes the next step once a list is
+            // open, unless a real marker follows it ("and then third").
+            let next_is_marker = next.is_some_and(|n| position(ORDINALS, n).or_else(|| position(ADVERBS, n)).is_some() || CLOSERS.contains(&n));
+            if matches!(w, "then" | "next") && !next_is_marker {
+                return Some((Family::Ordinal, next_value, 1));
+            }
+            if w == "after" && next == Some("that") {
+                return Some((Family::Ordinal, next_value, 2));
+            }
         }
         if matches!(w, "number" | "point") {
             // A pause after the cardinal ("number one, apples") tells a list from
@@ -131,19 +142,51 @@ fn marker_at(toks: &[Tok], i: usize, open: Option<(Family, usize)>) -> Option<(F
     None
 }
 
+/// The list marker a line starts with (`- `, `* `, `• ` or `12. `), if any.
+fn marker_of(line: &str) -> Option<&str> {
+    let l = line.trim_start();
+    for m in ["- ", "* ", "• "] {
+        if l.starts_with(m) {
+            return Some(&l[..m.len()]);
+        }
+    }
+    let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
+    (digits > 0 && l[digits..].starts_with(". ")).then(|| &l[..digits + 2])
+}
+
+/// How many lines carry a list marker.
+pub fn marked_lines(text: &str) -> usize {
+    text.lines().filter(|l| marker_of(l).is_some()).count()
+}
+
 /// Lines that already carry list markers: `- `, `* `, `• ` or `1. `.
 pub fn is_list(text: &str) -> bool {
-    let marked = text
-        .lines()
-        .map(str::trim_start)
-        .filter(|l| {
-            l.starts_with("- ") || l.starts_with("* ") || l.starts_with("• ") || {
-                let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
-                digits > 0 && l[digits..].starts_with(". ")
+    marked_lines(text) >= 2
+}
+
+/// Put the markers of `source` back onto a reply that kept its lines but lost or
+/// changed some markers (small models keep "1." and drop "- "). Line by line: a source
+/// line's marker replaces whatever marker the reply line has; lines the source left
+/// unmarked are untouched. `None` when the line counts differ, which cannot be
+/// repaired this way.
+pub fn restore_markers(source: &str, reply: &str) -> Option<String> {
+    let src: Vec<&str> = source.lines().collect();
+    let rep: Vec<&str> = reply.lines().collect();
+    if src.len() != rep.len() {
+        return None;
+    }
+    let lines: Vec<String> = src
+        .iter()
+        .zip(&rep)
+        .map(|(s, r)| match marker_of(s) {
+            Some(m) => {
+                let body = marker_of(r).map(|rm| r.trim_start()[rm.len()..].trim_start()).unwrap_or(r.trim());
+                format!("{m}{body}")
             }
+            None => r.to_string(),
         })
-        .count();
-    marked >= 2
+        .collect();
+    Some(lines.join("\n"))
 }
 
 fn capitalize(s: &str) -> String {
@@ -338,6 +381,51 @@ mod tests {
             format("Bullet point apples, bullet point pears. First, check the logs. Second, restart the service. Third, tell the team. The first time I saw it, I had second thoughts.").as_deref(),
             Some("- Apples\n- Pears\n1. Check the logs\n2. Restart the service\n3. Tell the team\nThe first time I saw it, I had second thoughts.")
         );
+    }
+
+    #[test]
+    fn then_continues_a_list() {
+        assert_eq!(
+            format("first check the logs, then restart the service, then tell the team").as_deref(),
+            Some("1. Check the logs\n2. Restart the service\n3. Tell the team")
+        );
+        assert_eq!(
+            format("first, check the logs. next, restart. after that, tell the team").as_deref(),
+            Some("1. Check the logs\n2. Restart\n3. Tell the team")
+        );
+        assert_eq!(
+            format("first check the logs, and then restart the service").as_deref(),
+            Some("1. Check the logs\n2. Restart the service")
+        );
+    }
+
+    #[test]
+    fn then_without_first_is_prose() {
+        assert_eq!(format("check the logs, then restart the service"), None);
+        assert_eq!(format("we went home, then we slept, then we ate"), None);
+    }
+
+    #[test]
+    fn plain_items_are_never_a_list() {
+        assert_eq!(format("apples, pears, milk"), None);
+        assert_eq!(format("I need eggs, milk and bread"), None);
+    }
+
+    #[test]
+    fn markers_the_model_dropped_are_restored_from_the_source() {
+        // Seen 2026-11-30: given list lines, Gemma 4 E2B kept "1." but dropped "- ".
+        let source = "- Apples\n- Pears\n1. Check the logs\n2. Restart the service";
+        assert_eq!(
+            restore_markers(source, "Apples.\nPears.\n1. Check the logs.\n2. Restart the service.").as_deref(),
+            Some("- Apples.\n- Pears.\n1. Check the logs.\n2. Restart the service.")
+        );
+        assert_eq!(restore_markers(source, source).as_deref(), Some(source));
+        // Another bullet style or renumbering: the source's marker wins.
+        assert_eq!(restore_markers("1. A\n2. B", "* A\n* B").as_deref(), Some("1. A\n2. B"));
+        // Lines without a marker in the source (lead-in, trailing text) are left alone.
+        assert_eq!(restore_markers("Three things.\n1. A\n2. B", "Three things:\nA\nB").as_deref(), Some("Three things:\n1. A\n2. B"));
+        // A different number of lines cannot be repaired line by line.
+        assert_eq!(restore_markers(source, "Apples, pears.\n1. Check the logs.\n2. Restart the service."), None);
     }
 
     #[test]

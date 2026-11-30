@@ -66,13 +66,32 @@ spoken formatting, and the local rules know no list words at all.
    lines, then the AI cleans each line. The model sees the structure and keeps it,
    but any detector mistake is baked in before the model can judge it, and the
    transcript the guard compares against would no longer be what was said.
-3. **Prompt plus detector after the AI (chosen).** The prompt tells the AI it may
-   write list lines and when. A deterministic detector in the local rules turns
-   unambiguous spoken enumerations into list lines. It runs on every output path:
-   on the raw transcript for Off, short and fallback paths, and on the AI's text
-   after the guard accepted it. It is idempotent, so a reply that is already a list
-   passes through unchanged. The AI handles the fuzzy cases ("one… two… three" in
-   prose); the detector guarantees the unambiguous ones.
+3. **Prompt plus detector after the AI (the first design, 2026-11-27).** The prompt
+   tells the AI it may write list lines and when; the detector runs on the raw
+   transcript for Off, short and fallback paths and on the AI's text after the guard.
+   Testing on 2026-11-29/30 showed the premise was wrong for on-device models, see
+   below.
+4. **Structure from speech, words from the model (chosen, 2026-11-30).** The detector
+   runs on the raw transcript (after spoken punctuation) *before* the AI. When it finds
+   a list, the AI receives the transcript already laid out as list lines and is told to
+   keep one item per line and the markers; its job is the words on each line. The guard
+   rejects a reply that lost the lines (`FlattenedList`), and the fallback pastes the
+   locally structured text. The post-AI pass stays for the one case the raw cannot
+   show: an enumeration spoken without pauses that the model punctuates.
+
+   Evidence, all against the models installed on the user's Mac on 2026-11-30:
+
+   | Probe | Result |
+   |---|---|
+   | Gemma 4 E2B, approach 3 prompt, with and without a worked example | Never writes list markers; returns the transcript flat, or splits lines but keeps "First," / "Bullet point" in the text. |
+   | Gemma 4 E4B, approach 3 prompt | Deletes the words "bullet point" without making a list ("Apples, pears. First, …"): a detector running on its output has nothing left to find. |
+   | Either model, asked for a layout verdict in the JSON | Classifies prose vs list correctly, but still does not format. |
+   | Either model, given the transcript as list lines | Keeps every line and marker and still cleans the words (E2B: "um" and a stutter removed, "at two actually three" → "at three" inside a bullet; 0.7–2.3 s). |
+   | Parakeet transcripts of spoken enumerations | Punctuated at every marker ("Bulletpoint apples, bullet point pears."): speakers pause when they enumerate, so the clause-start rule sees real speech. |
+
+   A 2B model can judge but cannot format; a bigger one may even destroy the signal.
+   So structure is decided from how the speaker spoke, deterministically, and the
+   model is only asked to do what it does reliably.
 
 ## Design
 
@@ -86,7 +105,7 @@ boundaries.
 
 | Family | Spoken forms | Output | Rule |
 |---|---|---|---|
-| Ordinals | first, second, third … tenth; firstly, secondly, thirdly; "first of all", "first off"; last, lastly, finally close a list | `1. ` … | Must begin with first/firstly and run in order; "third" without "second" is not a list. The idioms "first and foremost" and "first things first" are not markers. |
+| Ordinals | first, second, third … tenth; firstly, secondly, thirdly; "first of all", "first off"; once a list is open: then, next, "after that" continue it and last, lastly, finally close it | `1. ` … | Must begin with first/firstly and run in order; "third" without "second" is not a list. "then" without a "first" before it is prose. The idioms "first and foremost" and "first things first" are not markers. Known trade-off: "First I was angry, then I calmed down" becomes two numbered lines. |
 | Numbered | number one, number two …; point one, point two …; a digit with an attached period as ASR writes it (`1.` `2.`) | `1. ` … | Must begin with one and run in order. "number N"/"point N" need a pause after the number (`,` `:` `.`), so "number one priority" stays prose. Digit markers count anywhere, not only at clause starts, because ASR rarely punctuates before them. |
 | Bullets | bullet point, bullet, new bullet, next bullet, next point, new point | `- ` | Any count of two or more. |
 
@@ -157,9 +176,24 @@ change.
 
 ### Guard (`guard.rs`)
 
-No new rejection. Confirm with tests that `1. …` and `- …` lines pass
-`looks_like_a_reply`, the word-count ratio and the precision check (digits already
-count as known words). Add a `Reply` test that `**` inside a list is still rejected.
+- `Rejection::FlattenedList`: the transcript was sent as list lines and the reply
+  merged items: it has fewer markers, a different number of lines, and no spoken
+  markers the post-pass could rebuild from. The fallback then pastes the locally
+  structured text and the pill says "The cleanup flattened your list."
+- A reply that kept its lines but dropped or changed markers (Gemma 4 E2B keeps "1."
+  and drops "- ", seen 2026-11-30) passes the guard; the pipeline puts the source's
+  markers back line by line (`lists::restore_markers`), so the model's word fixes are
+  kept and the structure is whole.
+- When either side is a list, both are measured in list shape for the word-count and
+  precision checks (markers are structure, not words), after spoken punctuation.
+- `1. …` and `- …` lines pass `looks_like_a_reply`; `**` inside a list is still a `Reply`.
+
+### Pipeline order
+
+Off / under four words / too long → local rules (which include the detector).
+Otherwise: `source = detector(spoken_punctuation(raw))` or `raw` → the model cleans
+`source` → guard compares the reply with `source` → post-pass detector on the reply →
+dictionary and snippets → a leading newline when a list follows text on the same line.
 
 ### Pipeline (`apps/desktop/src-tauri/src/pipeline.rs`)
 

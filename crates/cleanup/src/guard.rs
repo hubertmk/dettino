@@ -16,6 +16,8 @@ pub enum Rejection {
     DroppedTerm(String),
     /// The model replied to the transcript (a preface, a quoted or formatted answer).
     Reply,
+    /// The transcript was sent as list lines and the reply lost the lines or markers.
+    FlattenedList,
 }
 
 impl Rejection {
@@ -30,6 +32,7 @@ impl Rejection {
             }
             Self::DroppedTerm(t) => format!("The cleanup changed \"{t}\", a dictionary term or code name."),
             Self::Reply => "The cleanup answered instead of cleaning.".into(),
+            Self::FlattenedList => "The cleanup flattened your list.".into(),
         }
     }
 }
@@ -65,6 +68,19 @@ pub fn check_cleanup(raw: &str, cleaned: &str, level: CleanupLevel, dictionary: 
     if looks_like_a_reply(cleaned_t, raw) {
         return Err(Rejection::Reply);
     }
+    // The structure was decided from the speech before the model saw it; a reply that
+    // dropped it is not a cleanup. Markers kept on one line can still be rebuilt.
+    if lists::is_list(raw) {
+        // Acceptable: the reply is still a list with every marker, or kept its lines so
+        // dropped markers can be put back (`lists::restore_markers`), or kept the spoken
+        // markers in flat text so the post-pass can rebuild it. Anything else merged items.
+        let kept_markers = lists::marked_lines(cleaned_t) >= lists::marked_lines(raw);
+        let kept_lines = lists::is_list(cleaned_t) && cleaned_t.lines().count() == raw.lines().count();
+        let rebuildable = lists::format(cleaned_t).is_some();
+        if !(kept_markers || kept_lines || rebuildable) {
+            return Err(Rejection::FlattenedList);
+        }
+    }
     // Dictionary terms and identifiers present in the input must survive (whole words:
     // "Cal" inside "basically" is not the term).
     for term in dictionary {
@@ -81,11 +97,14 @@ pub fn check_cleanup(raw: &str, cleaned: &str, level: CleanupLevel, dictionary: 
         CleanupLevel::Medium => (0.35, 1.6, 0.55),
         _ => (0.45, 1.35, 0.7),
     };
-    // Spoken list markers ("bullet point", "first") are structure, not words: a list
-    // reply is measured against the transcript with those markers folded into lines.
-    // Spoken punctuation goes first, so a "comma" counts as the clause end it is.
-    let measured = if lists::is_list(cleaned_t) { lists::format(&rules::spoken_punctuation(raw)) } else { None };
-    let raw = measured.as_deref().unwrap_or(raw);
+    // List markers ("bullet point", "first", "1.") are structure, not words: when either
+    // side is a list, both are measured in list shape. Spoken punctuation goes first, so
+    // a "comma" counts as the clause end it is.
+    let (raw_list, cleaned_list) = (lists::is_list(raw), lists::is_list(cleaned_t));
+    let raw_m = if cleaned_list && !raw_list { lists::format(&rules::spoken_punctuation(raw)) } else { None };
+    let cleaned_m = if raw_list && !cleaned_list { lists::format(cleaned_t) } else { None };
+    let raw = raw_m.as_deref().unwrap_or(raw);
+    let cleaned_t = cleaned_m.as_deref().unwrap_or(cleaned_t);
     let n_in = spoken_word_count(raw);
     let n_out = spoken_word_count(cleaned_t);
     if n_in >= 5 {
@@ -246,6 +265,26 @@ mod tests {
         assert_eq!(
             check_cleanup(raw, "1. Rename user count\n2. Ask Lindqvist", Light, &["Lindqvist".into()]),
             Err(Rejection::DroppedTerm("user_count".into()))
+        );
+    }
+
+    #[test]
+    fn a_flattened_list_is_rejected() {
+        // The pipeline sends the model an already structured transcript; a reply that
+        // lost the lines or the markers is not accepted.
+        let raw = "1. Check the logs\n2. Restart the service";
+        assert_eq!(check_cleanup(raw, "Check the logs, restart the service.", Light, &[]), Err(Rejection::FlattenedList));
+        assert_eq!(check_cleanup(raw, "Check the logs\nRestart the service", Light, &[]), Err(Rejection::FlattenedList));
+        assert!(check_cleanup(raw, "1. Check the logs\n2. Restart the service.", Light, &[]).is_ok());
+        // Markers kept but lines joined: the post-pass can rebuild it, so it passes.
+        assert!(check_cleanup(raw, "First, check the logs. Second, restart the service.", Light, &[]).is_ok());
+        // Some markers dropped but the lines kept: repairable line by line, passes.
+        let source = "- Apples\n- Pears\n1. Check the logs\n2. Restart the service";
+        assert!(check_cleanup(source, "Apples.\nPears.\n1. Check the logs.\n2. Restart the service.", Light, &[]).is_ok());
+        // Two items merged into one line: fewer markers and fewer lines, not repairable.
+        assert_eq!(
+            check_cleanup(source, "Apples, pears.\n1. Check the logs.\n2. Restart the service.", Light, &[]),
+            Err(Rejection::FlattenedList)
         );
     }
 
