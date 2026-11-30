@@ -96,7 +96,10 @@ boundaries.
 - The marker and a directly following comma or colon are removed. Nothing else
   is removed.
 - Text before the first marker is kept as a lead-in line above the list.
-- An item runs to the next marker; the last item runs to the end of the text.
+- An item runs to the next marker. The last item ends with its sentence: at the
+  first `.`, `!` or `?` followed by a new capitalised sentence (or a digit), else at
+  the end of the text. Speech after the list is kept below it as text, and is
+  itself checked for a list ("bullet point apples, bullet point pears. First, …").
 - Each item starts with a capital letter and loses a trailing period or comma
   (a `?` or `!` stays). No period is appended; the `trailing_period` option is
   suppressed for list text.

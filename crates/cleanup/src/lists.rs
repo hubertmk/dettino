@@ -212,15 +212,40 @@ pub fn format(text: &str) -> Option<String> {
     if !lead.is_empty() {
         lines.push(capitalize(lead));
     }
+    let last = markers.len() - 1;
+    let list_end = sentence_end(text, markers[last].item_start);
     for (n, m) in markers.iter().enumerate() {
-        let end = markers.get(n + 1).map(|next| next.boundary).unwrap_or(text.len());
+        let end = markers.get(n + 1).map(|next| next.boundary).unwrap_or(list_end);
         let body = item(&text[m.item_start..end]);
         if body.is_empty() {
             return None;
         }
         lines.push(if numbered { format!("{}. {body}", n + 1) } else { format!("- {body}") });
     }
+    // Speech after the list is text again, and may be another list.
+    let rest = text[list_end..].trim();
+    if !rest.is_empty() {
+        lines.push(format(rest).unwrap_or_else(|| capitalize(rest)));
+    }
     Some(lines.join("\n"))
+}
+
+/// Where the last item ends: after the first `.`, `!` or `?` that is followed by
+/// whitespace and a new sentence (a capital letter or a digit, as ASR writes sentence
+/// starts). Without one, at the end of the text.
+fn sentence_end(text: &str, from: usize) -> usize {
+    let rest = &text[from..];
+    for (i, c) in rest.char_indices() {
+        if !matches!(c, '.' | '!' | '?') {
+            continue;
+        }
+        let after = &rest[i + c.len_utf8()..];
+        let next = after.trim_start();
+        if next.len() < after.len() && next.chars().next().is_some_and(|n| n.is_uppercase() || n.is_ascii_digit()) {
+            return from + i + c.len_utf8();
+        }
+    }
+    text.len()
 }
 
 #[cfg(test)]
@@ -293,6 +318,26 @@ mod tests {
         // Parakeet writes "Bulletpoint apples, bullet point pears." (seen on 2026-11-29).
         assert_eq!(format("Bulletpoint apples, bullet point pears.").as_deref(), Some("- Apples\n- Pears"));
         assert_eq!(format("bullet-point apples bullet-point pears").as_deref(), Some("- Apples\n- Pears"));
+    }
+
+    #[test]
+    fn prose_after_the_last_item_drops_below_the_list() {
+        // The last item ends with its sentence; what follows is text again.
+        assert_eq!(
+            format("first apples. second pears. That's all for now.").as_deref(),
+            Some("1. Apples\n2. Pears\nThat's all for now.")
+        );
+        // Lower case after the period is the same sentence (ASR capitalises new ones).
+        assert_eq!(format("first apples. second pears. e.g. the green ones").as_deref(), Some("1. Apples\n2. Pears. e.g. the green ones"));
+    }
+
+    #[test]
+    fn a_second_list_after_the_first_is_its_own_list() {
+        // Seen on 2026-11-30: three test sentences dictated in one hold.
+        assert_eq!(
+            format("Bullet point apples, bullet point pears. First, check the logs. Second, restart the service. Third, tell the team. The first time I saw it, I had second thoughts.").as_deref(),
+            Some("- Apples\n- Pears\n1. Check the logs\n2. Restart the service\n3. Tell the team\nThe first time I saw it, I had second thoughts.")
+        );
     }
 
     #[test]
