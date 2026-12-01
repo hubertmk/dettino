@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewU
 pub fn win_size(style: PillStyle) -> (f64, f64) {
     match style {
         PillStyle::Classic => (420.0, 124.0),
-        PillStyle::Line => (360.0, 80.0),
+        PillStyle::Line => (360.0, 88.0),
     }
 }
 

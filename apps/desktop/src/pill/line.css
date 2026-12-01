@@ -1,27 +1,29 @@
-/* One line pill: the line is drawn on a canvas; any words sit directly above it with a halo
-   of the surface tone instead of a card. Geometry lives in Line.tsx. Window 360 × 80. */
+/* One line pill: the line is drawn on a canvas; any words sit directly above it on a small chip
+   of the surface tone. Geometry lives in Line.tsx. Window 360 × 88. */
 
 .line {
   canvas { position: absolute; left: 0; top: 0; display: block; }
   .hit { position: absolute; left: 0; top: 0; width: 0; height: 0; }
 
   /* ---------- words on the line ---------- */
-  .lab {
-    position: absolute; left: 50%; bottom: 25px; translate: -50% 0;
-    display: flex; align-items: center; gap: 6px; height: 16px; white-space: nowrap;
-    font: 600 12.5px/16px var(--font-ui); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: var(--text);
-    text-shadow: 0 0 3px var(--halo), 0 0 1px var(--halo);
-    animation: labin 180ms var(--ease) 110ms both;
+  /* The words and the hover tray sit on a crisp chip of the surface tone with a hairline edge,
+     the Classic style's card language. The window floats over whatever app is behind it, so
+     no tone of glow or halo works everywhere: a theme-toned shadow turns into a smear on a
+     backdrop of the opposite tone. A chip reads as a deliberate object on any backdrop and
+     all but disappears on one of its own tone. */
+  .lab, .tray {
+    position: absolute; left: 50%; translate: -50% 0;
+    display: flex; align-items: center; white-space: nowrap;
+    border-radius: 999px; background: var(--surface);
+    box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, 0.1);
   }
-  /* A feathered plate of the surface tone under the words. The text-shadow halo alone is too
-     thin when the window behind is the same tone as the text (dark text on a dark app, light
-     text on a light one); the plate gives the words a ground on any wallpaper, while on a
-     background of its own tone it disappears. A wide feather so it reads as a glow, not a card;
-     lifted so its fade ends before the line, which sits 5 px below the words. */
-  .lab, .tray { isolation: isolate; }
-  .lab::before, .tray::before {
-    content: ""; position: absolute; inset: -5px -10px 1px; z-index: -1; pointer-events: none;
-    border-radius: 999px; background: var(--plate); filter: blur(7px);
+  /* The chip floats 12 px above the resting line (18 px up), 10 px once the line lifts: the speech
+     ripples rise up to 8 px, so they never reach it. The tray keeps 4 px above the 22 px chip. */
+  --lab-bottom: 30px;
+  .lab {
+    bottom: var(--lab-bottom); height: 22px; padding: 0 8px; gap: 6px;
+    font: 600 12.5px/16px var(--font-ui); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: var(--text);
+    animation: labin 180ms var(--ease) 110ms both;
   }
   .lab.warning { color: var(--warning); }
   .lab.danger { color: var(--danger); }
@@ -32,7 +34,7 @@
   .hint { display: inline-flex; align-items: center; gap: 4px; font: 500 11.5px/1 var(--font-ui); color: var(--text-2); }
   kbd {
     font: 600 10.5px/1 var(--font-ui); padding: 3px 5px 2px; border-radius: 4px; color: var(--text);
-    background: color-mix(in srgb, var(--surface) 80%, transparent);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
     box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--text) 22%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
   }
   .wdot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 22%, transparent); flex: none; }
@@ -41,7 +43,6 @@
   .action {
     height: 20px; padding: 0 6px; margin-left: 2px; border: 0; border-radius: 6px; background: transparent;
     color: var(--accent); font: 600 12.5px/20px var(--font-ui); font-family: inherit; letter-spacing: -0.01em; cursor: pointer;
-    text-shadow: inherit;
   }
   .action:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .lab.danger .action { color: var(--danger); }
@@ -49,14 +50,12 @@
 
   /* ---------- hover tray: a row of words above the hint ---------- */
   .tray {
-    position: absolute; left: 50%; bottom: 45px; translate: -50% 0;
-    display: flex; align-items: center; gap: 2px; white-space: nowrap;
-    text-shadow: 0 0 3px var(--halo), 0 0 1px var(--halo);
+    bottom: calc(var(--lab-bottom) + 26px); height: 24px; padding: 2px; gap: 2px;
     animation: labin 180ms var(--ease) 60ms both;
   }
   .tray button {
-    height: 20px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; cursor: pointer;
-    color: var(--text-2); font: 500 11.5px/20px var(--font-ui); font-family: inherit; text-shadow: inherit;
+    height: 20px; padding: 0 6px; border: 0; border-radius: 999px; background: transparent; cursor: pointer;
+    color: var(--text-2); font: 500 11.5px/20px var(--font-ui); font-family: inherit;
   }
   .tray button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
   .tray button:disabled { opacity: 0.4; cursor: default; background: transparent; }
@@ -66,8 +65,7 @@
     .lab, .tray { animation: fade 120ms linear both; }
   }
   @media (forced-colors: active) {
-    .lab, .tray { background: Canvas; color: CanvasText; text-shadow: none; padding: 0 6px; border: 1px solid CanvasText; }
-    .lab::before, .tray::before { display: none; }
+    .lab, .tray { background: Canvas; color: CanvasText; box-shadow: none; border: 1px solid CanvasText; }
     .action { color: LinkText; }
   }
 }
