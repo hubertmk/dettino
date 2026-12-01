@@ -13,7 +13,7 @@ import { act, IDLE, mmss, PillAction, PillState, useNow } from "./state";
 
 /** Window size in CSS px; must match `win_size(PillStyle::Line)` in pill.rs. */
 const W = 360;
-const H = 80;
+const H = 88;
 /** The line's resting baseline, from the top. Text sits above it, the taskbar is below. */
 const BASE_Y = H - 18;
 

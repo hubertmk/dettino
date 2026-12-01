@@ -1,5 +1,5 @@
 /* One line pill: the line is drawn on a canvas; any words sit directly above it on a small chip
-   of the surface tone. Geometry lives in Line.tsx. Window 360 × 80. */
+   of the surface tone. Geometry lives in Line.tsx. Window 360 × 88. */
 
 .line {
   canvas { position: absolute; left: 0; top: 0; display: block; }
@@ -17,9 +17,11 @@
     border-radius: 999px; background: var(--surface);
     box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, 0.1);
   }
-  /* 24 px above the window's bottom edge: the chip clears the resting line by 6 px, 4 px once it lifts. */
+  /* The chip floats 12 px above the resting line (18 px up), 10 px once the line lifts: the speech
+     ripples rise up to 8 px, so they never reach it. The tray keeps 4 px above the 22 px chip. */
+  --lab-bottom: 30px;
   .lab {
-    bottom: 24px; height: 22px; padding: 0 8px; gap: 6px;
+    bottom: var(--lab-bottom); height: 22px; padding: 0 8px; gap: 6px;
     font: 600 12.5px/16px var(--font-ui); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: var(--text);
     animation: labin 180ms var(--ease) 110ms both;
   }
@@ -48,7 +50,7 @@
 
   /* ---------- hover tray: a row of words above the hint ---------- */
   .tray {
-    bottom: 50px; height: 24px; padding: 2px; gap: 2px;
+    bottom: calc(var(--lab-bottom) + 26px); height: 24px; padding: 2px; gap: 2px;
     animation: labin 180ms var(--ease) 60ms both;
   }
   .tray button {
