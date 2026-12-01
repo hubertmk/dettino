@@ -8,6 +8,8 @@ let nextId = 1;
 const params = new URLSearchParams(location.search);
 const scenario = params.get("mock") ?? "ready";
 const now = Date.now();
+// `&bg=fff|1c1c1e|url(...)` paints a backdrop behind the otherwise transparent pill page.
+if (params.get("bg")) document.body.style.background = /^[0-9a-f]{3,8}$/i.test(params.get("bg")!) ? `#${params.get("bg")}` : params.get("bg")!;
 
 const settings = structuredClone(defaults) as any;
 settings.onboarding_done = scenario !== "onboarding";
